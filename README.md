@@ -1,7 +1,7 @@
 # BAIR-VQVAE-Strong
 
 **Video Representation Learning via 3-D Vector-Quantised Variational Autoencoders: A Study on the BAIR Robot Pushing Dataset**
-Shreya Vasanad, Riya A Magadum, Nakul Singh, Rohit Yandigeri, Uday Kulkarni, Narayan D G — KLE Technological University, Hubballi (HPCAI 2026, Paper 117)
+Shreya Vasanad, Riya Ajit Magadum, Nakul Singh, Rohit Yendigeri — KLE Technological University, Hubballi (HPCAI 2026, Paper 117)
 
 A 3-D convolutional VQ-VAE that is **temporally lossless**: space is downsampled 4×4 but all 30 frames are kept, so each frame has its own 16×16 grid of discrete code indices.
 
@@ -57,12 +57,13 @@ python make_figures.py                      # no GPU or dataset needed
 ## License
 MIT (see `LICENSE`); the BAIR dataset has its own terms.
 
-## Citation
-```bibtex
-@inproceedings{vasanad2026bairvqvae,
-  title  = {Video Representation Learning via 3-D Vector-Quantised Variational Autoencoders: A Study on the BAIR Robot Pushing Dataset},
-  author = {Vasanad, Shreya and Magadum, Riya A and Singh, Nakul and Yandigeri, Rohit and Kulkarni, Uday and Narayan, D G},
-  booktitle = {HPCAI 2026},
-  year   = {2026}
-}
-```
+## Collaborators
+- Shreya Vasanad
+- Riya Ajit Magadum
+- Nakul Singh
+- Rohit Yendigeri
+
+School of Computer Science and Engineering, KLE Technological University, Hubballi, India
+
+## Guides
+Under the guidance of Uday Kulkarni and Narayan D G.
