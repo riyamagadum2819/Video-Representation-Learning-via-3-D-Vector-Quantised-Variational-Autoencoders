@@ -1,0 +1,797 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  HPCAI 2026 -- camera-ready
+%  Springer Proceedings class (svproc.cls), as distributed by the conference.
+%  Build:  tectonic main.tex     (or)     pdflatex main -> pdflatex main
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\documentclass{svproc}
+
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,
+            linkcolor=blue,      % \ref to sections, tables, figures, equations
+            citecolor=blue,      % \cite to the reference list
+            urlcolor=blue,
+            filecolor=blue}
+% every \ref renders as a clickable blue bracketed number
+\newcommand{\secref}[1]{Section~\ref{#1}}
+\newcommand{\tabref}[1]{Table~\ref{#1}}
+\newcommand{\figref}[1]{Fig.~\ref{#1}}
+
+\def\UrlFont{\rmfamily}
+
+% float spacing
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{9pt plus 2pt minus 3pt}
+\setlength{\intextsep}{7pt plus 2pt minus 2pt}
+\renewcommand{\floatpagefraction}{0.85}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\textfraction}{0.08}
+
+\newcommand{\VQVAE}{VQ-VAE}
+\newcommand{\sg}{\mathrm{sg}}
+
+\begin{document}
+\mainmatter
+
+\title{Video Representation Learning via 3-D Vector-Quantised
+       Variational Autoencoders: A Study on the BAIR Robot
+       Pushing Dataset}
+\titlerunning{3-D VQ-VAE for Video Representation on BAIR}
+
+\newcommand{\mailShreya}{vasanadshreya@gmail.com}
+\newcommand{\mailRiya}{riyamagadum2819@gmail.com}
+\newcommand{\mailNakul}{nakulsingh0910@gmail.com}
+\newcommand{\mailRohit}{rohityandigeri2004@gmail.com}
+\newcommand{\mailUday}{uday\_kulkarni@kletech.ac.in}
+\newcommand{\mailNarayan}{narayan\_dg@kletech.ac.in}
+
+\author{Shreya Vasanad \and Riya A Magadum$^{*}$ \and Nakul Singh \and
+        Rohit Yandigeri \and Uday Kulkarni \and Narayan D G}
+\authorrunning{Vasanad et al.}
+\tocauthor{Shreya Vasanad, Riya A Magadum, Nakul Singh, Rohit Yandigeri,
+           Uday Kulkarni, Narayan D G}
+
+\institute{School of Computer Science and Engineering,
+  KLE Technological University, Hubballi, India\\
+  \email{\mailShreya, \mailRiya, \mailNakul, \mailRohit, \mailUday, \mailNarayan}\\
+  $^{*}$Corresponding author: Riya A Magadum, \email{\mailRiya}}
+
+\maketitle
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{abstract}
+Compact discrete representations of video underpin modern robot learning and
+generative modelling, yet most vector-quantised tokenisers compress the
+temporal axis and so break the correspondence between latent tokens and
+observed frames. We present BAIR-VQVAE-Strong, a 3-D convolutional
+Vector-Quantised Variational Autoencoder (VQ-VAE) for the Berkeley Artificial
+Intelligence Research (BAIR) Robot Pushing dataset that is deliberately \emph{temporally
+lossless}: it downsamples space by $4{\times}4$ while preserving all 30 frames,
+so every frame retains its own $16{\times}16$ grid of code indices. Strided 3-D
+convolutions and a residual block form the encoder, a $K{=}1{,}024$ codebook
+the bottleneck, and a skip-connected decoder restores spatial detail, with a
+usage-tracked reset rule recycling dormant codes. On the 256-clip held-out
+split the model reaches 34.29\,dB peak signal-to-noise ratio (PSNR), 0.9849
+structural similarity index measure (SSIM) and $4.36{\times}10^{-4}$ mean
+squared error (MSE) at $38.4{\times}$ compression (0.625 bits per pixel). The trained codebook
+has no dead entries, but usage is strongly concentrated: perplexity is 215,
+with 214 of 1{,}024 codes covering 90\% of assignments. Per-frame profiling
+shows a stable plateau across frames 3--26 and a 4\,dB drop at the sequence
+boundaries, traced to temporal zero-padding. We report reconstruction fidelity
+only, and state explicitly which claims this evidence does and does not
+support.
+\keywords{Vector quantisation, Video autoencoders, Discrete representation
+  learning, 3-D convolutions, BAIR dataset, Robot learning, Codebook collapse}
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}\label{sec:intro}
+
+Robots interacting with the physical world must contend with
+high-dimensional, temporally correlated observations. Raw pixel streams are
+expensive to store and hard to model, so a productive approach is to compress
+video into a concise latent representation and model dynamics within it.
+Continuous latents \cite{vae} interpolate smoothly but make strong priors hard
+to learn. Discrete representations sidestep this: once an input becomes a
+sequence of categorical indices, an off-the-shelf autoregressive or masked
+model trains directly on them, as a language model trains on tokens
+\cite{vqvae2,dalle}.
+
+The Vector-Quantised Variational Autoencoder (\VQVAE{}) \cite{vqvae} supplies the
+canonical mechanism, with the gradient
+bottleneck at the codebook lookup bypassed by the straight-through estimator
+\cite{straightthrough}. Extending it to video demands a different backbone:
+2-D convolutions applied frame-by-frame discard inter-frame correlations,
+whereas 3-D convolutions \cite{c3d} share weights across time.
+
+What then separates video tokenisers is how aggressively they compress
+\emph{time}. VideoGPT (Video Generative Pre-trained Transformer)
+\cite{videogpt}, TATS (Time-Agnostic Vector-Quantised Generative Adversarial
+Network and Time-Sensitive Transformer) \cite{tats} and MAGVIT (Masked
+Generative Video Transformer) \cite{magvit} all downsample the temporal axis, typically by four, buying
+compression at the cost of an exact token-to-frame correspondence --- a real
+cost for a controller that must associate a latent state with the frame at
+which an action was issued. We examine the opposite corner of that design
+space.
+
+We present BAIR-VQVAE-Strong, a 3-D \VQVAE{} for the Berkeley Artificial
+Intelligence Research (BAIR) Robot Pushing dataset \cite{bair} that preserves the temporal axis exactly. Two
+temporally-preserving strided convolutions feed a 3-D residual block
+\cite{resnet}; a mirror-image decoder re-introduces high-frequency detail
+through skip connections \cite{unet}; and an exponential moving average of
+per-code usage triggers periodic re-initialisation of dormant codes to guard
+against collapse \cite{jukebox}.
+
+This paper makes three contributions. The first is a temporally lossless 3-D
+\VQVAE{} that yields one $16{\times}16$ token grid per input frame, reaching
+34.29\,dB peak signal-to-noise ratio (PSNR) and 0.9849 structural similarity
+index measure (SSIM) under $38.4{\times}$ compression (0.625 bits per pixel, bpp) on
+the BAIR held-out split. The second is a rate-oriented account of the trade
+this design takes (\secref{sec:rate}): a lower compression ratio than
+time-downsampling tokenisers, in exchange for exact frame alignment. The third
+is an analysis of the trained codebook (\secref{sec:codebook}) showing that the
+reset rule eliminates dead codes entirely while usage stays concentrated in an
+effective vocabulary of roughly 215, together with an explicit statement of
+what reconstruction-only evidence can and cannot establish
+(\secref{sec:limits}). The complete pipeline is illustrated in
+\figref{fig:architecture}.
+
+The remainder of the paper is organised as follows. \secref{sec:related}
+reviews vector-quantised autoencoders, 3-D video backbones, modern tokenisers
+and prior work on robot video. \secref{sec:method} specifies the architecture,
+the quantiser and its reset rule, the objective, and the rate analysis fixing
+the operating point. \secref{sec:exp} describes the dataset, implementation
+and metrics. \secref{sec:results} reports reconstruction quality, training
+dynamics, codebook utilisation, per-frame behaviour and qualitative results.
+\secref{sec:discussion} interprets them and states the study's limitations,
+and \secref{sec:conclusion} concludes.
+
+% ---------------- TikZ architecture (native vector, no raster) -------------
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\sffamily\tiny,
+  ph/.style={rectangle,draw,rounded corners=2pt,line width=0.7pt,
+             minimum width=2.62cm,minimum height=2.05cm},
+  bx/.style={rectangle,draw,line width=0.5pt,fill=white,
+             text width=2.3cm,align=center,minimum height=0.68cm,
+             inner sep=1.5pt},
+  ar/.style={-{Latex[length=4pt]},line width=0.7pt}]
+
+\node[ph,fill=blue!6,draw=blue!45]    (p1) at (0,0)     {};
+\node[ph,fill=orange!7,draw=orange!55](p2) at (3.10,0)  {};
+\node[ph,fill=green!7,draw=green!50]  (p3) at (6.20,0)  {};
+\node[ph,fill=red!6,draw=red!45]      (p4) at (9.30,0)  {};
+
+\node[above=1pt of p1,align=center,font=\sffamily\scriptsize]
+  {Phase 1:\\Spatio-Temporal Input};
+\node[above=1pt of p2,align=center,font=\sffamily\scriptsize]
+  {Phase 2:\\Feature Encoding};
+\node[above=1pt of p3,align=center,font=\sffamily\scriptsize]
+  {Phase 3:\\Quantised Bottleneck};
+\node[above=1pt of p4,align=center,font=\sffamily\scriptsize]
+  {Phase 4:\\Reconstruction};
+
+\node[bx] (a1) at ($(p1)+(0,0.46)$)  {BAIR clip loading\\(softmotion30\_44k)};
+\node[bx] (a2) at ($(p1)+(0,-0.46)$) {Volume normalisation\\$(3,30,64,64)$};
+\node[bx] (b1) at ($(p2)+(0,0.46)$)  {Strided 3-D convolution\\stride $(1,2,2)$};
+\node[bx] (b2) at ($(p2)+(0,-0.46)$) {Residual refinement\\(3-D residual block)};
+\node[bx] (c1) at ($(p3)+(0,0.46)$)  {Codebook mapping\\$K{=}1024$, $d{=}128$};
+\node[bx,densely dashed] (c2) at ($(p3)+(0,-0.46)$)
+  {Dynamic codebook reset\\(step mod 100)};
+\node[bx] (d1) at ($(p4)+(0,0.46)$)  {3-D transposed\\upsampling};
+\node[bx] (d2) at ($(p4)+(0,-0.46)$) {Reconstructed output\\34.29\,dB PSNR};
+
+\draw[ar] (a1)--(a2);  \draw[ar] (b1)--(b2);
+\draw[ar] (c1)--(c2);  \draw[ar] (d1)--(d2);
+\draw[ar] (p1.east)--node[above,font=\sffamily\tiny]{$\mathbf{x}$}(p2.west);
+\draw[ar] (p2.east)--node[above,font=\sffamily\tiny]{$\mathbf{z}$}(p3.west);
+\draw[ar] (p3.east)--node[above,font=\sffamily\tiny]{$\mathbf{z}_q$}(p4.west);
+
+\draw[{Latex[length=4pt]}-,densely dashed,red!70,line width=0.6pt]
+  ($(p2.south)+(0,-0.05)$) -- ++(0,-0.36)
+  -- node[below,font=\sffamily\tiny,black]
+     {Long-range skip connections $s_1$, $s_2$}
+     ($(p4.south)+(0,-0.41)$) -- ($(p4.south)+(0,-0.05)$);
+\end{tikzpicture}
+\caption{Pipeline of BAIR-VQVAE-Strong. Two strided 3-D convolutions reduce
+spatial resolution from $64{\times}64$ to $16{\times}16$ while preserving all
+30 temporal frames; a residual block deepens the representation before
+quantisation. The decoder mirrors the encoder and reuses encoder feature maps
+through the skip connections $s_1$ and $s_2$ to recover fine spatial detail.}
+\label{fig:architecture}
+\end{figure}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Work}\label{sec:related}
+
+This section situates the model within the literature it draws on.
+
+\subsection{Vector-Quantised Autoencoders and Discrete Latents}
+
+Van den Oord et al.\ \cite{vqvae} established the recipe: map inputs to a token
+sequence by nearest-neighbour lookup in a learned codebook, then reconstruct.
+Razavi et al.\ \cite{vqvae2} stacked a global and a local codebook, and Ramesh
+et al.\ \cite{dalle} showed discrete vision tokens can play the role of
+sub-word units.
+
+\subsection{3-D Convolutional Architectures for Video}
+
+Tran et al.\ \cite{c3d} showed that 3-D convolutional networks learn
+spatio-temporal features 2-D networks cannot replicate when frames are
+processed independently. Weight sharing across time forces the network to
+represent motion explicitly --- which matters for robot video, where arm
+trajectory is as informative as any single frame.
+
+\subsection{Modern Video Tokenisers}\label{sec:tokenisers}
+
+Video tokenisers have converged on a common template: a 3-D convolutional or
+transformer encoder, a quantiser, and a generative prior over the indices.
+VideoGPT \cite{videogpt} pairs a 3-D \VQVAE{} with an autoregressive transformer prior, TATS
+\cite{tats} adds a time-agnostic quantiser, MAGVIT \cite{magvit} couples a 3-D
+tokeniser with a masked transformer, and MAGVIT-v2 \cite{magvitv2} replaces
+nearest-neighbour lookup with a lookup-free quantiser.
+
+Every one of these compresses the temporal dimension; ours does not.
+\tabref{tab:tokenisers} sets the comparison out along that axis. We compare
+design choices only: the cited systems train on different corpora at different
+resolutions and are evaluated with distributional generative metrics such as
+Fr\'{e}chet Video Distance rather than reconstruction PSNR, so their published
+scores are not commensurable with ours and we do not reproduce them.
+
+\begin{table}[htbp]
+\centering
+\caption{Design-axis comparison with representative tokenisers. Entries
+describe architectural choices, not measured performance. CNN: convolutional
+neural network; Temp. ds.: temporal downsampling; VQ: vector quantisation}
+\label{tab:tokenisers}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{llccl}
+\toprule
+\textbf{Method} & \textbf{Encoder} & \textbf{Temp. ds.} & \textbf{Quantiser}
+  & \textbf{Primary objective}\\
+\midrule
+VQ-VAE \cite{vqvae}       & 2-D CNN & per frame & VQ          & Image reconstruction\\
+VideoGPT \cite{videogpt}  & 3-D CNN & yes       & VQ          & Video generation\\
+TATS \cite{tats}          & 3-D CNN & yes       & VQ          & Long video generation\\
+MAGVIT \cite{magvit}      & 3-D CNN & yes       & VQ          & Video generation\\
+MAGVIT-v2 \cite{magvitv2} & 3-D CNN & yes       & Lookup-free & Video generation\\
+\midrule
+Ours                      & 3-D CNN & no          & VQ        & Reconstruction / tokenisation\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Prior Work on BAIR and on Robot Representations}
+
+BAIR \cite{bair} has been a proving ground for latent-variable models: SV2P (Stochastic Variational Video
+Prediction) \cite{sv2p} used per-pixel latents and SAVP (Stochastic Adversarial
+Video Prediction) \cite{savp} an adversarial
+objective. Both are \emph{prediction} models evaluated on unobserved
+future frames; ours targets reconstruction, so the settings are not comparable.
+A parallel line asks what representation best supports
+control --- R3M (Reusable Representations for Robotic Manipulation)
+\cite{r3m} and VC-1 (Visual Cortex-1) \cite{vc1} --- both judged
+by downstream policy success, the evaluation our model has not undergone
+(\secref{sec:limits}).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Methodology}\label{sec:method}
+
+This section specifies the model: the reconstruction problem and quantisation
+operator, the encoder, the vector quantiser with its usage-tracked reset rule,
+the skip-connected decoder, the joint objective and the rate analysis.
+
+\subsection{Problem Formulation}
+
+Let $\mathbf{x}\in\mathbb{R}^{3\times30\times64\times64}$ be a video clip from
+the BAIR dataset \cite{bair}, indexed as (channels, frames, height, width). An
+encoder $E_\phi$ and a decoder $D_\theta$ are trained so that
+$\hat{\mathbf{x}}=D_\theta(\mathbf{z}_q)\approx\mathbf{x}$, where
+$\mathbf{z}_q$ is the nearest-neighbour projection of
+$\mathbf{z}=E_\phi(\mathbf{x})$ onto a learned codebook
+$\mathcal{C}=\{e_k\}_{k=1}^{K}$. That projection is defined in
+\eqref{eq:vqlookup}.
+\begin{equation}
+  k^*=\arg\min_{k}\|z_{bthw}-e_k\|_2^2,\qquad z_q=e_{k^*}.
+  \label{eq:vqlookup}
+\end{equation}
+In \eqref{eq:vqlookup}, $z_{bthw}\in\mathbb{R}^{d}$ is the encoder output at
+batch index $b$, frame $t$ and spatial position $(h,w)$; $e_k\in\mathbb{R}^{d}$
+is the $k$-th codebook entry; $K{=}1{,}024$ is the codebook size and $d{=}128$
+the embedding dimension; $k^*$ indexes the closest entry under squared
+Euclidean distance; and $z_q$ is the quantised vector substituted for
+$z_{bthw}$. Applied at every latent position, this converts the clip into a
+grid of integer indices --- the discrete representation analysed below.
+
+\subsection{3-D Convolutional Encoder}
+
+The encoder is built from two strided 3-D convolutions ($\text{Conv3D}$), each
+followed by batch normalisation (BN) and a rectified linear unit (ReLU), and
+then a 3-D residual block ($\text{ResBlock3D}$), as given in \eqref{eq:enc1}--\eqref{eq:res}. Temporal stride 1 with
+spatial stride 2 at each stage reduces the spatial footprint
+$64\!\to\!32\!\to\!16$ while preserving all 30 frames.
+\begin{align}
+  \mathbf{s}_1 &= \text{ReLU}(\text{BN}(
+    \text{Conv3D}_{3\to64}^{k=4,\,s=(1,2,2)}(\mathbf{x})))
+    \label{eq:enc1}\\
+  \mathbf{s}_2 &= \text{ReLU}(\text{BN}(
+    \text{Conv3D}_{64\to128}^{k=4,\,s=(1,2,2)}(\mathbf{s}_1)))
+    \label{eq:enc2}\\
+  \mathbf{z}   &= \text{ResBlock3D}(\mathbf{s}_2)
+    \label{eq:res}
+\end{align}
+Here $\text{Conv3D}_{c_\text{in}\to c_\text{out}}^{k,\,s}$ is a 3-D convolution
+mapping $c_\text{in}$ to $c_\text{out}$ channels with cubic kernel size $k$ and
+stride $s=(s_t,s_h,s_w)$ over the temporal and two spatial axes. The
+activations $\mathbf{s}_1\in\mathbb{R}^{64\times30\times32\times32}$ and
+$\mathbf{s}_2\in\mathbb{R}^{128\times30\times16\times16}$ are cached for the
+decoder skip connections, and
+$\mathbf{z}\in\mathbb{R}^{128\times30\times16\times16}$ is the latent passed
+to the quantiser. Because $s_t{=}1$ throughout, the frame count is never
+reduced: compressing time would make the bottleneck encode which frames
+resemble one another rather than what each contains. $\text{ResBlock3D}$
+applies a $3^3$ convolution with BN and ReLU, then a $1{\times}1{\times}1$
+projection summed with an identity shortcut.
+
+\subsection{Vector Quantisation and Codebook Reset}
+
+Each spatio-temporal location in $\mathbf{z}$ is quantised to its nearest code
+via \eqref{eq:vqlookup}. Training the codebook alongside the encoder requires
+the auxiliary loss stated in \eqref{eq:vqloss}.
+\begin{equation}
+  \mathcal{L}_\text{VQ}=
+  \|\mathbf{z}_q-\sg[\mathbf{z}]\|_2^2
+  +\beta\,\|\sg[\mathbf{z}_q]-\mathbf{z}\|_2^2 ,
+  \label{eq:vqloss}
+\end{equation}
+In \eqref{eq:vqloss}, $\sg[\cdot]$ is the stop-gradient operator, passing its
+argument forward unchanged while blocking gradient flow. The first term is the
+\emph{codebook loss}, moving each selected entry $e_{k^*}$ toward the encoder
+outputs assigned to it; the second is the \emph{commitment loss}, penalising
+the encoder for drifting from the entry it selected; and $\beta{=}0.25$ sets
+the balance between them. The straight-through estimator
+\cite{straightthrough} routes decoder gradients past the non-differentiable
+$\arg\min$ of \eqref{eq:vqlookup}.
+
+Codebook collapse --- a small fraction of the $K$ embeddings capturing almost
+all encoder outputs \cite{vqvae,jukebox} --- is the most common \VQVAE{}
+failure mode. Following Dhariwal et al.\ \cite{jukebox}, per-code usage is
+tracked with the exponential moving average (EMA) of \eqref{eq:ema} and dormant
+codes are randomly restarted.
+\begin{equation}
+  u_k\leftarrow \gamma\,u_k+(1-\gamma)\,\hat{u}_k ,
+  \qquad \gamma = 0.99
+  \label{eq:ema}
+\end{equation}
+In \eqref{eq:ema}, $u_k$ is the running usage statistic for code $k$,
+$\hat{u}_k$ is the number of latent positions assigned to code $k$ in the
+current batch, and $\gamma$ is the EMA decay. Every $R{=}100$ gradient steps,
+any embedding whose usage has fallen below a threshold is re-seeded from a
+narrow Gaussian, as specified in \eqref{eq:reset}.
+\begin{equation}
+  e_k\leftarrow\mathcal{N}(\mathbf{0},\,\sigma_r^2\mathbf{I})
+  \quad\forall k:\,u_k<\tau ,
+  \qquad \sigma_r = \tau = 0.01
+  \label{eq:reset}
+\end{equation}
+Here $\tau$ is the dormancy threshold, $\sigma_r$ the standard deviation of the
+re-initialisation distribution, and $\mathbf{I}$ the $d\times d$ identity.
+Because $\hat{u}_k=0$ for an unassigned code, \eqref{eq:ema} decays its usage
+geometrically, so a code that stops being selected reaches $\tau$ within a
+bounded number of steps and is recycled --- a guarantee rather than a
+heuristic. \secref{sec:codebook} confirms this on the trained model.
+
+\subsection{3-D Decoder with Skip Connections}
+
+The decoder inverts the encoder with 3-D transposed convolutions
+($\text{ConvT3D}$), concatenating cached encoder activations, as set out in
+\eqref{eq:dec1}--\eqref{eq:dec3}.
+\begin{align}
+  \mathbf{d}_1 &=\text{ConvT3D}_{128\to128}^{k=3}(\mathbf{z}_q)
+    \label{eq:dec1}\\
+  \mathbf{d}_2 &=\text{ConvT3D}_{128\to64}^{k=4,s=(1,2,2)}\!\left(
+    \text{ReLU}(\text{Conv3D}_{256\to128}([\mathbf{d}_1;\mathbf{s}_2]))\right)
+    \label{eq:dec2}\\
+  \hat{\mathbf{x}} &=\sigma\!\left(
+    \text{ConvT3D}_{64\to3}^{k=4,s=(1,2,2)}\!\left(
+    \text{ReLU}(\text{Conv3D}_{128\to64}([\mathbf{d}_2;\mathbf{s}_1]))\right)
+    \right)
+    \label{eq:dec3}
+\end{align}
+In \eqref{eq:dec1}--\eqref{eq:dec3}, $\text{ConvT3D}$ is a 3-D transposed
+convolution following the same conventions as $\text{Conv3D}$ above;
+$[\,\cdot\,;\cdot\,]$ denotes concatenation along the channel axis;
+$\mathbf{d}_1$, $\mathbf{d}_2$ are intermediate decoder activations;
+$\mathbf{s}_1$, $\mathbf{s}_2$ are the encoder activations cached in
+\eqref{eq:enc1}--\eqref{eq:enc2}; and $\sigma$ is the elementwise sigmoid.
+Thus \eqref{eq:dec1} refines the quantised latent at $16{\times}16$,
+\eqref{eq:dec2} fuses it with $\mathbf{s}_2$ and upsamples to $32{\times}32$,
+and \eqref{eq:dec3} fuses the result with $\mathbf{s}_1$ and restores the
+$64{\times}64$ clip. Concatenation doubles the input channels at each stage, letting the network
+combine bottleneck-derived semantics with encoder-derived detail, and the final
+sigmoid returns the clip to $[0,1]^{3\times30\times64\times64}$.
+
+\subsection{Training Objective}
+
+Reconstruction fidelity and codebook learning are optimised jointly under the
+objective stated in \eqref{eq:loss}.
+\begin{equation}
+  \mathcal{L}=
+  \underbrace{\|\mathbf{x}-\hat{\mathbf{x}}\|_2^2}_{\mathcal{L}_\text{recon}}
+  +\underbrace{
+    \|\mathbf{z}_q-\sg[\mathbf{z}]\|_2^2
+    +\beta\,\|\sg[\mathbf{z}_q]-\mathbf{z}\|_2^2
+  }_{\mathcal{L}_\text{VQ}} .
+  \label{eq:loss}
+\end{equation}
+In \eqref{eq:loss}, $\mathcal{L}_\text{recon}$ is the pixel-space mean squared
+error between the input clip $\mathbf{x}$ and its reconstruction
+$\hat{\mathbf{x}}$, and $\mathcal{L}_\text{VQ}$ is the quantiser loss of
+\eqref{eq:vqloss}. No additional weight is placed on $\mathcal{L}_\text{VQ}$;
+$\beta{=}0.25$ inside it is the only balance term. Adam \cite{adam} with
+learning rate $\eta=10^{-4}$ is used throughout, with mixed 16-bit and 32-bit
+floating-point precision (FP16/FP32). Setting $\beta$ too small lets the encoder drift from the codebook;
+too large over-constrains the encoder before the codebook converges.
+
+Training runs for 20 epochs of 500 steps at batch size $B{=}32$, with \eqref{eq:reset} applied every
+$R{=}100$ steps rather than once per epoch, retaining the checkpoint with the
+best validation PSNR.
+
+\subsection{Rate Analysis}\label{sec:rate}
+
+Because the encoder preserves the temporal axis, a 30-frame clip maps to
+$T\times H'\times W'=30\times16\times16=7{,}680$ token positions, each an
+index into a codebook of $K{=}1{,}024$ entries and so carrying
+$\log_2 K=10$ bits. The latent description of a clip is therefore $76{,}800$
+bits, or $9{,}600$ bytes, while the input occupies
+$3\times30\times64\times64=368{,}640$ bytes as 8-bit red-green-blue (RGB) values. The resulting
+compression ratio (CR) and bitrate are computed in \eqref{eq:rate}.
+\begin{equation}
+  \text{CR}=\frac{368{,}640}{9{,}600}=38.4\times,
+  \qquad
+  \text{rate}=\frac{T H' W' \log_2 K}{T\,H\,W}
+             =\frac{76{,}800}{30\times64\times64}=0.625\ \text{bpp}.
+  \label{eq:rate}
+\end{equation}
+In \eqref{eq:rate}, CR is the compression ratio against the raw 8-bit RGB clip,
+$T{=}30$ the frame count, $H{=}W{=}64$ the input spatial dimensions and
+$H'{=}W'{=}16$ the latent ones, $K$ the codebook size, and the rate is in bits
+per pixel (bpp), counting an RGB pixel once.
+
+Two consequences follow. The operating point is explicit --- 34.29\,dB at
+0.625\,bpp is a rate--distortion claim, and that pair is what should be
+compared against other tokenisers. And the cost of temporal losslessness is
+quantified: a tokeniser also downsampling time by $4{\times}$
+\cite{videogpt,tats,magvit} would emit $1{,}920$ tokens and reach roughly
+$154{\times}$ compression at 0.156\,bpp, four times our ratio. We accept that
+penalty to keep one token grid per observed frame.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experimental Setup}\label{sec:exp}
+
+This section describes the data, training configuration and metrics.
+
+\subsection{Dataset and Preprocessing}
+
+The BAIR Robot Pushing dataset \cite{bair} records a Sawyer arm interacting
+with small objects on a table from a fixed overhead camera; each sequence is 30
+frames at $64{\times}64$. The \texttt{softmotion30\_44k} split holds roughly
+43{,}744 training and 256 held-out test clips.
+
+
+Data are stored as TensorFlow Record (TFRecord) files, each frame a raw byte string of $12{,}288$
+bytes, decoded into a \texttt{uint8} array normalised to $[0,1]$. Training
+files are partitioned 80/20 (seed 42) for validation; the test set is the
+separate 256-sequence split provided by the dataset authors.
+
+\subsection{Implementation Details}
+
+All experiments ran on a single NVIDIA graphics processing unit (GPU) with FP16
+forward passes and FP32 master weights. Hyperparameters are listed in
+\tabref{tab:hyper} and the parameter budget, enumerated from the released
+checkpoint, in \tabref{tab:params}. As \tabref{tab:params} shows, the decoder
+accounts for 64.9\% of the 3{,}214{,}403 parameters --- roughly twice the
+encoder --- a direct consequence of the concatenated skip inputs, which double
+the channel count entering each decoder convolution.
+
+\begin{table}[htbp]
+\centering
+\begin{minipage}[t]{0.46\textwidth}
+\centering
+\caption{Hyperparameter configuration}
+\label{tab:hyper}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{ll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value}\\
+\midrule
+Codebook size $K$        & 1{,}024 \\
+Embedding dimension $d$  & 128 \\
+Commitment cost $\beta$  & 0.25 \\
+EMA decay                & 0.99 \\
+Reset threshold          & 0.01 \\
+Reset interval $R$       & 100 steps \\
+Optimiser                & Adam \\
+Learning rate            & $10^{-4}$ \\
+Batch size               & 32 \\
+Train / val steps        & 500 / 50 \\
+Total epochs             & 20 \\
+Mixed precision          & FP16/FP32 \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.50\textwidth}
+\centering
+\caption{Parameter budget by module, enumerated from the released checkpoint}
+\label{tab:params}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Module} & \textbf{Parameters} & \textbf{Share}\\
+\midrule
+Encoder                    &   997{,}056 & 31.0\%\\
+Codebook ($1024\times128$) &   131{,}072 &  4.1\%\\
+Decoder (with skips)       & 2{,}085{,}251 & 64.9\%\\
+\midrule
+Total                     & 3{,}214{,}403 & 100\%\\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\subsection{Evaluation Metrics}
+
+Three metrics are reported: mean squared error (MSE) over all pixels and
+frames; PSNR, pixel fidelity as $10\log_{10}(1/\text{MSE})$; and SSIM
+\cite{ssim}, comparing local statistics of luminance, contrast and structure. Following the BAIR convention \cite{sv2p,savp}, headline
+PSNR and SSIM are at frame $t{=}8$, with the 30-frame breakdown in
+\secref{sec:perframe}. We do not report Fr\'{e}chet Video Distance, which
+measures realism of \emph{generated} video and is not meaningful here.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Results and Analysis}\label{sec:results}
+
+This section reports the empirical behaviour of the trained model.
+
+\subsection{Reconstruction Quality}\label{sec:quant}
+
+\tabref{tab:main} reports test-set performance: over the 256 held-out clips
+the model attains \textbf{34.29\,dB PSNR} and \textbf{0.9849 SSIM} at frame
+$t{=}8$, with all-frame MSE $4.36\times10^{-4}$, at the $38.4{\times}$
+operating point of \eqref{eq:rate}.
+
+\begin{table}[htbp]
+\centering
+\caption{Test-set performance of BAIR-VQVAE-Strong on the 256-clip BAIR
+held-out split. Uncertainties are one standard deviation across clips}
+\label{tab:main}
+\setlength{\tabcolsep}{10pt}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Quantity} & \textbf{Value} & \textbf{Evaluated on}\\
+\midrule
+PSNR $\uparrow$          & $34.29\pm0.89$\,dB     & frame $t{=}8$\\
+SSIM $\uparrow$          & $0.9849\pm0.0023$      & frame $t{=}8$\\
+MSE $\downarrow$         & $4.36\times10^{-4}$    & all 30 frames\\
+\midrule
+Rate $\downarrow$        & 0.625 bits/pixel       & full clip\\
+Compression $\uparrow$   & $38.4\times$           & full clip\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training Dynamics}
+
+Over 20 epochs, training MSE falls nearly two orders of magnitude
+($5.26\times10^{-2}\to7.65\times10^{-4}$), validation PSNR rises
+$26.23\to34.45$\,dB and SSIM $0.9306\to0.9871$, with no overfitting. The
+trajectory is not monotone --- PSNR dips at epochs 7, 9 and 19 --- consistent
+with the periodic resets perturbing the quantiser until re-seeded codes are
+adopted.
+
+
+\subsection{Codebook Utilisation}\label{sec:codebook}
+
+Panel (c) of \figref{fig:codebook} reports \emph{perplexity}, the exponential
+of the entropy of the code-assignment distribution. This is easily conflated
+with the ``number of codes in use'': perplexity measures the \emph{effective}
+vocabulary, so a value of 900 means assignments are spread as widely as a
+uniform distribution over 900 codes, not that 900 codes were used. Panels (a)
+and (b) separate the two using the checkpoint's usage buffer.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{images/fig_codebook.pdf}
+\caption{Codebook utilisation. (a) EMA usage of all 1{,}024 codes at the final
+checkpoint, sorted by rank, log scale; the dashed line marks the reset
+threshold and no code lies below it. (b) Cumulative share of assignments: 51
+codes account for half and 214 for 90\%. (c) Codebook perplexity across the
+20 training epochs.}
+\label{fig:codebook}
+\end{figure}
+
+First, the reset rule works as designed. The minimum EMA usage across the
+codebook is $0.0118$, marginally above the $0.01$ threshold, and \emph{no} code
+falls below it: the mechanism is not idle but continuously recycling codes that
+decay toward dormancy, exactly the guarantee argued in
+\secref{sec:method}. As a dead-code count the result is $0/1024$.
+
+Second, absence of dead codes is not uniform utilisation. Usage is strongly
+skewed --- the top 10 codes absorb 14.6\% of assignments, the top 100 absorb
+69.4\% and the top 256 absorb 94.6\% --- with 51 codes covering half and 214
+covering 90\%, in close agreement with the converged perplexity of 215.2. The
+honest reading is a live codebook of 1{,}024 entries but an effective
+vocabulary of roughly 215, which suggests the bottleneck is over-provisioned
+for BAIR. This carries a direct rate consequence: because the rate in
+\eqref{eq:rate} scales with $\log_2 K$, dropping to $K{=}256$ would cut the
+bitrate from 0.625 to 0.5\,bpp --- a 20\% reduction that the usage statistics
+suggest may cost little distortion. It remains a hypothesis: a sweep over $K$
+would settle it, and we have not run one.
+
+\subsection{Per-Frame Reconstruction Quality}\label{sec:perframe}
+
+\figref{fig:perframe} reports mean PSNR and SSIM at each timestep over the 256
+test clips.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{images/fig_perframe.pdf}
+\caption{Per-frame PSNR and SSIM averaged over the 256 test clips. Dashed
+lines mark the sequence-level mean; shaded bands mark the frames whose 3-D
+convolutional receptive field extends into temporal zero-padding.}
+\label{fig:perframe}
+\end{figure}
+
+
+Interior frames (3--26) occupy a narrow band --- PSNR $[34.18,\,34.43]$\,dB,
+SSIM $[0.9846,\,0.9854]$ --- so quality is flat once the temporal convolutions
+have real context on both sides. The two frames at each end degrade sharply
+(29.94\,dB at $t{=}0$, 30.16\,dB at $t{=}29$, $\approx$4.4\,dB) because 3-D
+kernels at the edges convolve over zero-padded regions. Since interiors
+reconstruct almost uniformly, it is this padding artefact rather than model
+capacity that binds the reported average. Causal or mirror padding are the
+natural remedies, flagged here as untested proposals rather than measured
+improvements.
+
+\subsection{Qualitative Reconstruction Analysis}
+
+\figref{fig:recon} shows ground truth, reconstructions and
+$4{\times}$-amplified error maps for two test sequences at eight evenly spaced
+timesteps.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.68\textwidth]{images/test_reconstruction_crop.png}
+\caption{Two held-out test sequences, each as ground truth, reconstruction and
+$4{\times}$-amplified absolute difference (inferno colour map). Columns are
+$t\in\{0,4,8,12,16,20,24,29\}$.}
+\label{fig:recon}
+\end{figure}
+
+Arm joint positions, object layout and background texture are all reproduced,
+and residual differences are diffuse rather than structured, resembling
+low-level quantisation noise. The exception is the boundary columns, where
+error concentrates at the high-contrast edges of the arm --- the effect
+quantified in \secref{sec:perframe}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Discussion}\label{sec:discussion}\label{sec:limits}
+
+We set out here what the evidence does \emph{not} establish, since those
+boundaries matter as much as the numbers.
+
+\emph{Reconstruction only.} Every number here measures how well the model
+reproduces frames it was given. We have not shown the learned codes support
+prediction, planning or control --- the evaluation performed by freezing the
+encoder and measuring downstream policy success \cite{r3m,vc1}. Until that
+experiment is run, the usefulness of these tokens for robot learning remains an
+architectural argument, not an empirical result.
+
+\emph{No baselines or ablations.} We report a single configuration, having
+trained neither a 2-D per-frame \VQVAE{} or continuous variational autoencoder, nor variants with the skip
+connections or codebook reset removed, so we cannot attribute the observed
+fidelity to any individual component and do not do so;
+\tabref{tab:tokenisers} compares design choices, not measured performance.
+
+\emph{Single dataset, seed and budget.} All results come from one 20-epoch run
+at $64{\times}64$. Run-to-run variance is unmeasured, behaviour at higher
+resolution is unknown, and the over-provisioning noted in
+\secref{sec:codebook} is inferred from usage statistics rather than verified by
+retraining at smaller $K$.
+
+\smallskip\noindent
+The next experiment follows directly: freeze the encoder and regress the
+end-effector position and action labels distributed with the BAIR TFRecords
+from the discrete codes, against raw-pixel and shuffled-code controls. Beyond it lie a sweep over $K$, causal or mirror padding, the
+ablation grid above, and a prior over the token sequences to extend the model
+to prediction \cite{videogpt,magvit}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}\label{sec:conclusion}
+
+We presented BAIR-VQVAE-Strong, a 3-D convolutional \VQVAE{} that compresses
+robot-pushing video while preserving the temporal axis exactly, so each frame
+retains its own grid of discrete codes. It reaches 34.29\,dB PSNR and 0.9849
+SSIM on 256 held-out clips at $38.4{\times}$ compression (0.625\,bpp). The
+trained codebook has no dead entries but an effective vocabulary of roughly 215
+of 1{,}024 codes, and per-frame profiling isolates a stable plateau across
+frames 3--26 with a 4.4\,dB deficit at the boundaries traced to temporal
+zero-padding. These results characterise the model as a tokeniser; confirming
+its value for robot learning requires the downstream evaluation of
+\secref{sec:limits}, our immediate next step.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{thebibliography}{20}
+
+\bibitem{vqvae}
+van den Oord, A., Vinyals, O. and Kavukcuoglu, K., 2017. Neural discrete representation learning. Advances in Neural Information Processing Systems, vol. 30, pp. 6306--6315. Curran Associates.
+
+\bibitem{vqvae2}
+Razavi, A., van den Oord, A. and Vinyals, O., 2019. Generating diverse high-fidelity images with VQ-VAE-2. Advances in Neural Information Processing Systems, vol. 32, pp. 14866--14876. Curran Associates.
+
+\bibitem{dalle}
+Ramesh, A., Pavlov, M., Goh, G., Gray, S., Voss, C., Radford, A., Chen, M. and Sutskever, I., 2021. Zero-shot text-to-image generation. In Proceedings of the 38th International Conference on Machine Learning, vol. 139, pp. 8821--8831. PMLR.
+
+\bibitem{straightthrough}
+Bengio, Y., L\'{e}onard, N. and Courville, A., 2013. Estimating or propagating gradients through stochastic neurons for conditional computation. arXiv preprint arXiv:1308.3432.
+
+\bibitem{c3d}
+Tran, D., Bourdev, L., Fergus, R., Torresani, L. and Paluri, M., 2015. Learning spatiotemporal features with 3D convolutional networks. In Proceedings of the IEEE International Conference on Computer Vision, pp. 4489--4497. IEEE.
+
+\bibitem{unet}
+Ronneberger, O., Fischer, P. and Brox, T., 2015. U-Net: Convolutional networks for biomedical image segmentation. In Medical Image Computing and Computer-Assisted Intervention, Lecture Notes in Computer Science, vol. 9351, pp. 234--241. Springer International Publishing.
+
+\bibitem{resnet}
+He, K., Zhang, X., Ren, S. and Sun, J., 2016. Deep residual learning for image recognition. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition, pp. 770--778. IEEE.
+
+\bibitem{vae}
+Kingma, D.P. and Welling, M., 2014. Auto-encoding variational Bayes. In International Conference on Learning Representations. arXiv preprint arXiv:1312.6114.
+
+\bibitem{bair}
+Ebert, F., Finn, C., Lee, A.X. and Levine, S., 2017. Self-supervised visual planning with temporal skip connections. In Conference on Robot Learning, vol. 78, pp. 344--356. PMLR.
+
+\bibitem{sv2p}
+Babaeizadeh, M., Finn, C., Erhan, D., Campbell, R.H. and Levine, S., 2018. Stochastic variational video prediction. In International Conference on Learning Representations. arXiv preprint arXiv:1710.11252.
+
+\bibitem{savp}
+Lee, A.X., Zhang, R., Ebert, F., Abbeel, P., Finn, C. and Levine, S., 2018. Stochastic adversarial video prediction. arXiv preprint arXiv:1804.01523.
+
+\bibitem{magvit}
+Yu, L., Cheng, Y., Sohn, K., Lezama, J., Zhang, H., Chang, H., Hauptmann, A.G., Yang, M.H., Hao, Y., Essa, I. and Jiang, L., 2023. MAGVIT: Masked generative video transformer. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 10459--10469. IEEE.
+
+\bibitem{magvitv2}
+Yu, L., Lezama, J., Gundavarapu, N.B., Versari, L., Sohn, K., Minnen, D., Cheng, Y., Birodkar, V., Gupta, A., Gu, X., Hauptmann, A.G., Gong, B., Yang, M.H., Essa, I., Ross, D.A. and Jiang, L., 2024. Language model beats diffusion: Tokenizer is key to visual generation. In International Conference on Learning Representations. arXiv preprint arXiv:2310.05737.
+
+\bibitem{videogpt}
+Yan, W., Zhang, Y., Abbeel, P. and Srinivas, A., 2021. VideoGPT: Video generation using VQ-VAE and transformers. arXiv preprint arXiv:2104.10157.
+
+\bibitem{tats}
+Ge, S., Hayes, T., Yang, H., Yin, X., Pang, G., Jacobs, D., Huang, J.B. and Parikh, D., 2022. Long video generation with time-agnostic VQGAN and time-sensitive transformer. In Computer Vision -- ECCV 2022, Lecture Notes in Computer Science, vol. 13677, pp. 102--118. Springer Nature Switzerland.
+
+\bibitem{r3m}
+Nair, S., Rajeswaran, A., Kumar, V., Finn, C. and Gupta, A., 2022. R3M: A universal visual representation for robot manipulation. In Conference on Robot Learning, vol. 205, pp. 892--909. PMLR.
+
+\bibitem{vc1}
+Majumdar, A., Yadav, K., Arnaud, S., Ma, Y.J., Chen, C., Silwal, S., Jain, A., Berges, V.P., Wu, T., Vakil, J., Abbeel, P., Malik, J., Batra, D., Lin, Y., Maksymets, O., Rajeswaran, A. and Meier, F., 2023. Where are we in the search for an artificial visual cortex for embodied intelligence? Advances in Neural Information Processing Systems, vol. 36, pp. 655--677. Curran Associates.
+
+\bibitem{jukebox}
+Dhariwal, P., Jun, H., Payne, C., Kim, J.W., Radford, A. and Sutskever, I., 2020. Jukebox: A generative model for music. arXiv preprint arXiv:2005.00341.
+
+\bibitem{adam}
+Kingma, D.P. and Ba, J., 2015. Adam: A method for stochastic optimization. In International Conference on Learning Representations. arXiv preprint arXiv:1412.6980.
+
+\bibitem{ssim}
+Wang, Z., Bovik, A.C., Sheikh, H.R. and Simoncelli, E.P., 2004. Image quality assessment: From error visibility to structural similarity. IEEE Transactions on Image Processing, vol. 13, no. 4, pp. 600--612. IEEE.
+
+\end{thebibliography}
+
+\end{document}

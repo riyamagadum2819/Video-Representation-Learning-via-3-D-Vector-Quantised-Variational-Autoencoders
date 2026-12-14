@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+title: "BAIR-VQVAE-Strong: 3-D VQ-VAE video representation learning on BAIR Robot Pushing"
+message: "If you use this work, please cite the paper."
+authors:
+  - {family-names: Vasanad, given-names: Shreya}
+  - {family-names: Magadum, given-names: Riya A}
+  - {family-names: Singh, given-names: Nakul}
+  - {family-names: Yandigeri, given-names: Rohit}
+  - {family-names: Kulkarni, given-names: Uday}
+  - {family-names: "D G", given-names: Narayan}
+license: MIT
